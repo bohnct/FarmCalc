@@ -1,7 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#000"/>
-  <g font-family="'Segoe UI Black','Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-weight="900" font-size="168" text-anchor="middle" letter-spacing="-4">
-    <text x="256" y="236" fill="#fff">Farm</text>
-    <text x="256" y="390" fill="#ff7a00">Calc</text>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024"><rect width="1024" height="1024" fill="#000"/><g transform="translate(212 212) scale(25)"><g transform="translate(12 12) scale(1.35) translate(-12 -12.25)" fill="none" stroke="#F7F7F5" stroke-width="1.111" stroke-linecap="round" stroke-linejoin="round"><path d="M10 16H8M8 16H6M8 16V14M8 16V18"/><path d="M17.5 9.5L16.0152 8.01523M16.0152 8.01523L14.5 6.5M16.0152 8.01523L17.5 6.5M16.0152 8.01523L14.5 9.5"/><path d="M18 17.5H14M18 14.5H14"/><path d="M10 8H6"/></g></g></svg>
