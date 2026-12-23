@@ -4939,28 +4939,21 @@ function renderPad(view) {
   function draw() {
     if (dragging) return;
     const lines = S.lines.map(lineEl);
-    const empty = !S.lines.length && !S.draft.cells.length;
-    list.replaceChildren(...lines, ...(S.edit && !S.draft.cells.length ? [] : [lineEl(S.draft)]),
-      ...(empty ? [h('div.pad-empty', 'Type some math below. Tap an equation to add units, like acres or bushels.')] : []));
-    drawStrip();
+    list.replaceChildren(...lines, ...(S.edit && !S.draft.cells.length ? [] : [lineEl(S.draft)]));
+    drawTools();
   }
 
   function showActive() {
     list.querySelector('.pad-line.active')?.scrollIntoView({ block: 'nearest' });
   }
 
-  // ---------- strip above the keys ----------
-  const strip = h('div.pad-strip');
-  const stripBtn = (name, label, fn, off) => h('button', { type: 'button', 'aria-label': label, disabled: !!off, on: { click: fn } }, typeof name === 'string' ? icon(name) : name);
-  function drawStrip() {
+  // ---------- right side of the title: Units, and Cancel while editing ----------
+  const tools = h('div.pad-tools');
+  function drawTools() {
     const line = active();
-    strip.replaceChildren(...[
-      stripBtn('undo', 'Undo', () => step(undoStack, redoStack), !undoStack.length),
-      stripBtn('redo', 'Redo', () => step(redoStack, undoStack), !redoStack.length),
-      S.edit ? h('div.pad-editing', h('span', 'Editing'), h('button', { type: 'button', on: { click: cancelEdit } }, 'Cancel')) : h('span.pad-gap'),
-      line.cells.length ? h('button.pad-units', { type: 'button', on: { click: () => openLine(line, lastNumber(line)) } }, 'Units') : null,
-      stripBtn('back', 'Move cursor left', () => moveCaret(-1), S.at <= 0),
-      stripBtn('chevR', 'Move cursor right', () => moveCaret(1), S.at >= line.cells.length),
+    tools.replaceChildren(...[
+      S.edit ? h('button', { type: 'button', 'aria-label': 'Cancel editing', on: { click: cancelEdit } }, 'Cancel') : null,
+      line.cells.length ? h('button', { type: 'button', on: { click: () => openLine(line, lastNumber(line)) } }, 'Units') : null,
     ].filter(Boolean));
   }
   /** The number the caret is in or just after. */
@@ -5279,8 +5272,40 @@ function renderPad(view) {
       h('h3', 'Go to'),
       ...[['calc', 'Calculators', '#/'], ['book', 'Notebook', '#/notebook'], ['settings', 'Settings', '#/settings']].map(([ic, label, href]) =>
         h('a.list-item', { href, on: { click: close } }, icon(ic), h('div.li-main', h('div.li-title', label)), icon('chevR'))),
+      h('button.list-item', { type: 'button', on: { click: () => { close(); cornerBar(); } } }, icon('fit'), h('div.li-main', h('div.li-title', 'Fit keys to screen corners'))),
     ]);
   }
+
+  // ---------- bottom keys that follow the screen's rounded corners ----------
+  // Phones don't tell web pages their corner radius, so it starts from a guess and is set by eye.
+  // Kept apart for the installed app and the browser, where the page may not reach the screen's edge.
+  const installed = navigator.standalone === true || !!window.matchMedia?.('(display-mode: standalone), (display-mode: fullscreen)').matches;
+  const CORNER = installed ? 'padCorner.app' : 'padCorner.web';
+  function cornerGuess() {
+    if (!installed) return 0;
+    if (!/iPhone|iPad|iPod/.test(navigator.userAgent)) return /Android/.test(navigator.userAgent) ? 36 : 0;
+    const probe = h('div', { style: { position: 'fixed', visibility: 'hidden', height: 'var(--safe-bottom)' } });
+    view.append(probe);
+    const homeBar = probe.offsetHeight > 0;                 // iPhones with a home button have square corners
+    probe.remove();
+    return homeBar ? 50 : 0;
+  }
+  function fitCorners(radius = prefs.get(CORNER, null) ?? cornerGuess()) {
+    root.classList.toggle('fit', radius > 0);
+    root.style.setProperty('--screen-r', radius + 'px');
+    return radius;
+  }
+  function cornerBar() {
+    bottom.querySelector('.pad-corner')?.remove();
+    const slider = h('input', {
+      type: 'range', min: '0', max: '80', step: '1', 'aria-label': 'Screen corner roundness',
+      on: { input: () => { prefs.set(CORNER, Number(slider.value)); fitCorners(); } },
+    });
+    slider.value = String(fitCorners());
+    const bar = h('div.pad-corner', h('span', 'Corners'), slider, h('button', { type: 'button', on: { click: () => bar.remove() } }, 'Done'));
+    bottom.prepend(bar);
+  }
+
   const title = h('button.pad-title', { type: 'button', on: { click: pagesSheet } });
   const drawTitle = () => {
     title.replaceChildren(h('span', S.name), icon('chev'));
@@ -5294,15 +5319,18 @@ function renderPad(view) {
     }
   };
 
-  view.append(h('div.pad',
+  let bottom;
+  const root = h('div.pad',
     h('div.pad-top',
-      h('header.pad-head', h('button.pad-menu', { type: 'button', 'aria-label': 'Menu', on: { click: appMenu } }, icon('menu')), title),
+      h('header.pad-head', h('button.pad-menu', { type: 'button', 'aria-label': 'Menu', on: { click: appMenu } }, icon('menu')), title, tools),
       page),
-    h('div.pad-bottom', strip,
+    bottom = h('div.pad-bottom',
       h('div.pad-keys', KEYS.map(([k, label, cls, name]) => h('button.pad-key' + (cls ? '.' + cls : ''), {
         type: 'button', 'aria-label': name || label,
         on: { pointerdown: e => { if (e.pointerType === 'mouse') e.preventDefault(); }, click: () => key(k) },
-      }, label))))));
+      }, label)))));
+  view.append(root);
+  fitCorners();
   draw(); drawTitle();
   page.scrollTop = page.scrollHeight;
   if (S.edit) showActive();
