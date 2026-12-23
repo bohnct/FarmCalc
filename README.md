@@ -49,9 +49,10 @@ See the comment at the top of `js/calcs/_h.js` for the format, then run
 |---|---|
 | `index.html`, `manifest.webmanifest`, `sw.js` | App shell, install info, offline cache |
 | `css/styles.css` | All styling (black / white / orange tokens at the top) |
-| `js/app.js` | Router (`#/`, `#/calc/:id`, `#/notebook`, `#/settings`) |
+| `js/app.js` | Router (`#/`, `#/calc/:id`, `#/pad`, `#/notebook`, `#/settings`) |
 | `js/engine.js` | Turns inputs into results; builds notebook snapshots |
 | `js/units.js`, `js/crops.js` | Unit tables and crop constants (test weight, moisture, …) |
 | `js/calcs/*.js` | The calculators, one file per category |
 | `js/pages/notebook.js` | Notebook: cards, pen/highlighter/line/eraser, pan & zoom, export |
+| `js/pages/pad.js`, `js/padmath.js` | Calc Pad: keypad below, running notebook above; its math and units |
 | `js/store.js` | Settings (localStorage) and notebook data (IndexedDB) |

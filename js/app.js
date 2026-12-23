@@ -1,7 +1,8 @@
-// Hash router: #/ · #/calc/:id?p=… · #/notebook?page=…&card=… · #/settings
+// Hash router: #/ · #/calc/:id?p=… · #/notebook?page=…&card=… · #/pad · #/settings
 import { renderHome } from './pages/home.js';
 import { renderCalc } from './pages/calc.js';
 import { renderNotebook } from './pages/notebook.js';
+import { renderPad } from './pages/pad.js';
 import { renderSettings } from './pages/settings.js';
 import { saveNotebook } from './store.js';
 import { applyTheme } from './theme.js';
@@ -31,6 +32,7 @@ async function route() {
 
   if (section === 'calc') leaveNotebook = renderCalc(view, parts[1], query) || null;   // (also stops the GPS speedometer)
   else if (section === 'notebook') leaveNotebook = await renderNotebook(view, query);
+  else if (section === 'pad') leaveNotebook = renderPad(view);
   else if (section === 'settings') renderSettings(view);
   else renderHome(view);
 

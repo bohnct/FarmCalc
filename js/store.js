@@ -228,7 +228,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // ---------- Backup ----------
 export function exportBackup() {
-  return JSON.stringify({ app: 'farmcalc', version: 1, exported: new Date().toISOString(), settings, notebook: { pages: notebook.pages, history: notebook.history, lastPageId: notebook.lastPageId } }, null, 1);
+  return JSON.stringify({ app: 'farmcalc', version: 1, exported: new Date().toISOString(), settings, notebook: { pages: notebook.pages, history: notebook.history, lastPageId: notebook.lastPageId }, pad: prefs.get('pad', null) }, null, 1);
 }
 
 export function importBackup(text) {
@@ -237,6 +237,7 @@ export function importBackup(text) {
   notebook.pages = data.notebook.pages;
   notebook.history = data.notebook.history || [];
   notebook.lastPageId = data.notebook.lastPageId || notebook.pages[0]?.id;
+  if (data.pad && Array.isArray(data.pad.lines)) prefs.set('pad', data.pad);
   if (data.settings) saveSettings(data.settings);
   saveNotebook(true);
 }

@@ -840,3 +840,88 @@ button.gps-unit { border-bottom: 1px dashed var(--accent); }
 .gps-sub { color: var(--text); font-size: 14px; min-height: 20px; }
 .gps-status { color: var(--muted); font-size: 12.5px; margin: 6px 0 4px; min-height: 18px; }
 .gps-card .actions { margin: 8px 0 2px; }
+
+/* ============ Calc Pad: notebook on top, keys on the bottom ============ */
+.pad { height: 100%; display: flex; flex-direction: column; padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom)); }
+.pad-top { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pad-head { display: flex; align-items: center; justify-content: space-between; padding: calc(var(--safe-top) + 4px) 8px 4px 16px; }
+.pad-head h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+.pad-head .icon-btn { color: var(--muted); }
+.pad-page {
+  position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  background: linear-gradient(var(--margin-line), var(--margin-line)) 43px 0 / 1px 100% no-repeat, var(--paper);
+  border-top: 1px solid var(--paper-edge);
+}
+.pad-lines { max-width: 900px; padding-bottom: 12px; font-family: var(--hand); color: var(--ink); }
+.pad-line { display: flex; align-items: stretch; border-bottom: 1px solid var(--rule); min-height: 48px; }
+.pad-line.active { background: var(--accent-dim); }
+.pad-line.dragging { position: relative; z-index: 3; background: var(--surface-3); box-shadow: 0 8px 24px var(--shadow); }
+.pad-grip { flex: none; width: 43px; padding: 0; border: 0; background: none; color: var(--faint); display: grid; place-items: center; touch-action: none; cursor: grab; }
+.pad-grip svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; }
+.dragging .pad-grip { color: var(--accent); cursor: grabbing; }
+.pad-write { flex: 1; min-width: 0; padding: 6px 14px 4px 12px; cursor: pointer; outline-offset: -2px; user-select: none; -webkit-user-select: none; }
+.pad-line:not(.active) .pad-write:active { background: var(--accent-dim); }
+.pad-label { color: var(--accent-2); font-size: 19px; line-height: 1.1; overflow-wrap: anywhere; }
+.pad-row { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; font-size: 27px; line-height: 1.3; }
+.pad-eq { min-width: 0; overflow-wrap: anywhere; min-height: 1.3em; }
+.pad-num, .pad-ref { white-space: nowrap; }
+.pad-op { margin: 0 .3em; color: var(--accent-2); }
+.pad-unit { color: var(--ink-soft); }
+.pad-ref { border-bottom: 2px solid var(--accent); }
+.pad-ans { margin-left: auto; max-width: 100%; text-align: right; overflow-wrap: anywhere; color: var(--ink-strong); }
+.pad-ans b { font-weight: 700; }
+.pad-ans.live { color: var(--ink-faint); }
+.pad-caret { display: inline-block; width: 2px; height: 1em; margin: 0 1px; vertical-align: -.14em; background: var(--accent); animation: pad-blink 1.1s steps(1) infinite; }
+@keyframes pad-blink { 55% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .pad-caret { animation: none; } }
+.pad-warn, .pad-note { font-family: var(--font); font-size: 12.5px; line-height: 1.4; color: var(--warn); }
+.pad-note { color: var(--muted); }
+.pad-line .pad-note, .pad-line .pad-warn { text-align: right; }
+.pad-empty { padding: 14px 20px 0 56px; font-family: var(--font); font-size: 14px; color: var(--muted); }
+
+.pad-bottom { flex: none; background: var(--bg); border-top: 1px solid var(--line-2); padding: 0 8px 8px; }
+.pad-strip { display: flex; align-items: center; height: 44px; gap: 2px; }
+.pad-strip button { flex: none; height: 44px; min-width: 44px; padding: 0; border: 0; background: none; color: var(--text); display: grid; place-items: center; }
+.pad-strip button:disabled { opacity: .28; }
+.pad-strip svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pad-gap, .pad-editing { flex: 1; min-width: 0; }
+.pad-editing { display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 14px; color: var(--muted); }
+.pad-strip .pad-editing button { padding: 0 8px; color: var(--accent-2); font-weight: 700; }
+.pad-strip .pad-units { padding: 0 12px; color: var(--accent-2); font-weight: 700; font-size: 15px; }
+.pad-keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; max-width: 560px; margin: 0 auto; }
+.pad-key {
+  height: clamp(38px, 6.1vh, 56px); padding: 0; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--surface-2); color: var(--text); font-size: 23px; font-weight: 600; touch-action: manipulation;
+  user-select: none; -webkit-user-select: none;
+}
+.pad-key.fn { background: var(--surface); color: var(--muted); font-size: 19px; }
+.pad-key.op { color: var(--accent); font-size: 26px; }
+.pad-key.eq { background: var(--accent); border-color: var(--accent); color: #000; font-size: 26px; }
+.pad-key.zero { grid-column: span 2; }
+.pad-key:active { background: var(--surface-3); }
+.pad-key.eq:active { background: var(--accent-2); }
+
+.pad-big { font-family: var(--hand); font-size: 30px; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }
+.pad-big button.pad-num { padding: 0 8px; border: 1px dashed var(--faint); border-radius: 9px; background: none; line-height: 1.35; }
+.pad-big button.pad-num.ans { font-weight: 700; white-space: normal; }
+.pad-big button.pad-num.on { border: 1px solid var(--accent); background: var(--accent-dim); }
+.pad-acts { display: flex; gap: 4px; margin: 10px 0 16px; }
+.pad-acts button { flex: 1; min-width: 0; min-height: 54px; padding: 6px 2px; border: 0; border-radius: 10px; background: var(--surface-2); font-size: 12px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+.pad-acts svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pad-acts .danger { color: var(--danger); }
+.pad-own { display: flex; gap: 8px; margin-bottom: 12px; }
+.pad-own .text-input { height: 44px; min-width: 0; }
+.pad-own .btn { height: 44px; padding: 0 16px; }
+.pad-choices .ts-label { color: var(--muted); font-size: 13px; font-weight: 600; margin: 14px 0 6px; }
+.pad-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.pad-chips .chip { height: 40px; min-width: 48px; justify-content: center; font-size: 14.5px; }
+.pad-done { position: sticky; bottom: 0; width: 100%; margin-top: 16px; box-shadow: 0 14px 0 14px var(--surface); }
+/* messages go to the top here, so they never cover the keys */
+body:has(.pad) .toast { top: calc(var(--safe-top) + 8px); bottom: auto; }
+
+@media (orientation: landscape) and (max-height: 560px) {
+  .pad { flex-direction: row; padding-bottom: var(--safe-bottom); }
+  .pad-bottom { width: 46%; max-width: 400px; border-top: 0; border-left: 1px solid var(--line-2); padding: 0 calc(8px + env(safe-area-inset-right, 0px)) 6px 8px; display: flex; flex-direction: column; }
+  .pad-keys { flex: 1; width: 100%; min-height: 0; grid-auto-rows: 1fr; gap: 5px; }
+  .pad-key { height: auto; min-height: 0; }
+}

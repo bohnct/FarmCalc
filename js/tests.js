@@ -6,6 +6,7 @@ import { initState, run, snapshot, unitChoices, applyCropDefaults, formatResult 
 import { fromBase, convert, findUnitByLabel, needsTestWeight } from './units.js';
 import { words } from './steps.js';
 import { parseNum, parseQty } from './format.js';
+import { press, solve, parseUnit, unitText, setUnit, parts, tidy, dependsOn } from './padmath.js';
 
 const out = document.getElementById('out');
 let pass = 0, failCount = 0;
@@ -436,6 +437,84 @@ test('every calculator runs on defaults (US + metric)', () => {
       log(ok, `${def.id} (${s.system}) ${ok ? 'ok' : (r.out?.error || `missing ${r.missing} bad ${r.bad}`)}`);
     }
   }
+});
+
+// ---------------- Calc Pad ----------------
+/** Type an equation: single characters are key presses, 'u:ac' gives the number just typed a unit. */
+function padCells(...keys) {
+  let cells = [], at = 0;
+  for (const k of keys.flatMap(x => (typeof x === 'string' && !x.startsWith('u:') && x !== 'back' ? [...x] : [x]))) {
+    if (typeof k === 'string' && k.startsWith('u:')) {
+      const p = parts(cells).filter(x => x.t === 'num').pop();
+      cells = setUnit(cells, p.i, k.slice(2)); at = cells.length;
+    } else ({ cells, at } = press(cells, at, k));
+  }
+  return cells;
+}
+const padLine = (keys, out = null, id = 'a') => ({ id, cells: padCells(...keys), out });
+const padShow = (keys, out, lines = []) => {
+  const r = solve(padLine(keys, out, 'main'), lines);
+  return r.ok ? `${+r.v.toPrecision(7)}${unitText(r.u, r.v) ? ' ' + unitText(r.u, r.v) : ''}` : r.error || 'empty';
+};
+test('calc pad math', () => {
+  eq('order of operations', padShow(['2+3*4']), '14');
+  eq('left to right', padShow(['100/10/2']), '5');
+  eq('brackets', padShow(['(2+3)*4']), '20');
+  eq('brackets left open', padShow(['2*(3+4']), '14');
+  eq('number then bracket', padShow(['2(3+4)']), '14');
+  eq('square', padShow(['3+4²']), '19');
+  eq('negative square', padShow(['0-3²']), '-9');
+  eq('times a negative', padShow(['5*-3']), '-15');
+  eq('square root', padShow(['√81+1']), '10');
+  eq('percent of', padShow(['200*5%']), '10');
+  eq('add a percent', padShow(['200+5%']), '210');
+  eq('take off a percent', padShow(['200-5%']), '190');
+  eq('dangling operator', padShow(['12+']), '12');
+  eq('divide by zero', padShow(['5/0']), 'Can’t divide by 0');
+  eq('root of a negative', padShow(['√(2-6)']), 'Can’t square root a negative');
+});
+test('calc pad typing', () => {
+  const typed = (...k) => padCells(...k).map(c => c.u ? `[${c.u}]` : c).join('');
+  eq('swap operator', typed('5+*3'), '5*3');
+  eq('one decimal point', typed('1.2.3'), '1.23');
+  eq('leading point', typed('.5'), '0.5');
+  eq('leading zero', typed('05'), '5');
+  eq('stray )', typed('5)'), '5');
+  eq('digits go before the unit', typed('16', 'u:ac', '0'), '160[ac]');
+  eq('backspace takes the unit first', typed('16', 'u:ac', 'back'), '16');
+  eq('clearing a number clears its unit', press(['5', { u: 'ac' }], 1, 'back').cells.length, 0);
+  eq('tidy closes brackets', tidy(['(', '5', '+']).join(''), '(5)');
+});
+test('calc pad units', () => {
+  eq('ac × bu/ac', padShow(['160', 'u:ac', '*45', 'u:bu/ac']), '7200 bu');
+  eq('bu × $/bu', padShow(['7200', 'u:bu', '*8.5', 'u:$/bu']), '61200 $');
+  eq('bu × lb/bu', padShow(['100', 'u:bu', '*60', 'u:lb/bu']), '6000 lb');
+  eq('add mixed lengths', padShow(['5', 'u:ft', '+6', 'u:in']), '5.5 ft');
+  eq('bare number takes the unit', padShow(['5', 'u:ac', '+3']), '8 ac');
+  eq('ft × in', padShow(['10', 'u:ft', '*6', 'u:in']), '5 ft²');
+  eq('square a length', padShow(['30', 'u:ft', '²']), '900 ft²');
+  eq('root of an area', padShow(['√900', 'u:ft²']), '30 ft');
+  eq('ac ÷ ft² is a plain number', padShow(['1', 'u:ac', '/43560', 'u:ft²']), '1');
+  eq('own units', padShow(['3', 'u:bins', '*4500', 'u:bu/bin']), '13500 bu');
+  eq('own units, plural', padShow(['9000', 'u:bu', '/4500', 'u:bu/bin']), '2 bins');
+  eq('speed × time', padShow(['5', 'u:mph', '*30', 'u:min']), '2.5 mi');
+  const bad = solve(padLine(['5', 'u:ac', '+3', 'u:bu']), []);
+  log(!!bad.mixed && unitText(bad.u) === '', 'ac + bu warns and drops the unit');
+  eq('answer: ac → ha', padShow(['160', 'u:ac'], 'ha'), '64.7497 ha');
+  eq('answer: bu → t (60 lb/bu)', padShow(['1000', 'u:bu'], 't'), '27.21554 t');
+  eq('answer: ft³ → bu', padShow(['1244.456', 'u:ft³'], 'bu'), '1000 bu');
+  eq('answer: sprayer flow', padShow(['10', 'u:gal/ac', '*5', 'u:mph', '*20', 'u:in'], 'gal/min'), '0.1683502 gal/min');
+  eq('answer: label a plain number', padShow(['12*3'], 'loads'), '36 loads');
+  log(solve(padLine(['5', 'u:ac'], 'gal'), []).clash === 'ac', 'answer unit that can’t be right is flagged');
+  log(['5', 'bu/', '', '3 ac', '('].every(t => parseUnit(t) === null), 'bad unit text is refused');
+  eq('unit spelling', unitText(parseUnit('Bushels per Acre')), 'bu/ac');
+});
+test('calc pad linked lines', () => {
+  const a = padLine(['160', 'u:ac', '*45', 'u:bu/ac'], null, 'a');
+  eq('uses the other answer', padShow([{ r: 'a' }, '*2'], null, [a]), '14400 bu');
+  const x = { id: 'x', cells: [{ r: 'y' }], out: null }, y = { id: 'y', cells: [{ r: 'x' }], out: null };
+  log(!solve(x, [x, y]).ok && dependsOn(x, 'y', [x, y]), 'a loop is an error, not a hang');
+  eq('deleted line', padShow([{ r: 'gone' }]), 'A linked answer is missing');
 });
 
 document.getElementById('summary').textContent = failCount ? `${failCount} failed, ${pass} passed` : `All ${pass} tests passed`;

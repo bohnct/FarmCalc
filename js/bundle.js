@@ -1826,7 +1826,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // ---------- Backup ----------
 function exportBackup() {
-  return JSON.stringify({ app: 'farmcalc', version: 1, exported: new Date().toISOString(), settings, notebook: { pages: notebook.pages, history: notebook.history, lastPageId: notebook.lastPageId } }, null, 1);
+  return JSON.stringify({ app: 'farmcalc', version: 1, exported: new Date().toISOString(), settings, notebook: { pages: notebook.pages, history: notebook.history, lastPageId: notebook.lastPageId }, pad: prefs.get('pad', null) }, null, 1);
 }
 
 function importBackup(text) {
@@ -1835,6 +1835,7 @@ function importBackup(text) {
   notebook.pages = data.notebook.pages;
   notebook.history = data.notebook.history || [];
   notebook.lastPageId = data.notebook.lastPageId || notebook.pages[0]?.id;
+  if (data.pad && Array.isArray(data.pad.lines)) prefs.set('pad', data.pad);
   if (data.settings) saveSettings(data.settings);
   saveNotebook(true);
 }
@@ -4412,6 +4413,801 @@ Object.assign(__exp, { renderNotebook });
 return __exp;
 })();
 
+// ---- js/padmath.js ----
+__mods['js/padmath.js'] = (function () {
+const __exp = {};
+// Math and units for the Calc Pad (js/pages/pad.js). No DOM in here, so tests.js can check it.
+//
+// An equation is a flat list of cells, one per key press:
+//   '0'-'9' '.'  digits        '+' '-' '*' '/' '(' ')' '²' '√' '%'  operators
+//   { u: 'bu/ac' }             the unit of the number just before it
+//   { r: lineId }              the answer of another line (stays linked to it)
+//
+// Units are plain text ("bu/ac", "ft²", "jugs") and carry through the math:
+// 160 ac × 45 bu/ac = 7,200 bu. A word the table doesn't know becomes a unit of its own.
+const { CONST } = __mods['js/units.js'];
+
+const { LB_PER_KG, LB_PER_T, FT_PER_M, FT3_PER_BU } = CONST;
+const FT3_PER_GAL = 231 / 1728;
+const FT3_PER_L = (FT_PER_M / 10) ** 3;
+
+// name: [size in base units, dimensions]. Bases: ft, lb, hr, $, bu.
+const ATOMS = {
+  in: [1 / 12, { L: 1 }], ft: [1, { L: 1 }], yd: [3, { L: 1 }], mi: [5280, { L: 1 }],
+  mm: [FT_PER_M / 1000, { L: 1 }], cm: [FT_PER_M / 100, { L: 1 }], m: [FT_PER_M, { L: 1 }], km: [FT_PER_M * 1000, { L: 1 }],
+  ac: [43560, { L: 2 }], ha: [10000 * FT_PER_M ** 2, { L: 2 }],
+  gal: [FT3_PER_GAL, { L: 3 }], qt: [FT3_PER_GAL / 4, { L: 3 }], pt: [FT3_PER_GAL / 8, { L: 3 }], 'fl oz': [FT3_PER_GAL / 128, { L: 3 }],
+  L: [FT3_PER_L, { L: 3 }], mL: [FT3_PER_L / 1000, { L: 3 }],
+  oz: [1 / 16, { M: 1 }], lb: [1, { M: 1 }], cwt: [100, { M: 1 }], ton: [2000, { M: 1 }],
+  g: [LB_PER_KG / 1000, { M: 1 }], kg: [LB_PER_KG, { M: 1 }], t: [LB_PER_T, { M: 1 }],
+  sec: [1 / 3600, { T: 1 }], min: [1 / 60, { T: 1 }], hr: [1, { T: 1 }], day: [24, { T: 1 }],
+  $: [1, { $: 1 }], bu: [1, { G: 1 }],
+};
+const ALIAS = {
+  inch: 'in', inches: 'in', foot: 'ft', feet: 'ft', yard: 'yd', yards: 'yd', mile: 'mi', miles: 'mi', metre: 'm', metres: 'm', meter: 'm', meters: 'm',
+  acre: 'ac', acres: 'ac', hectare: 'ha', hectares: 'ha', gallon: 'gal', gallons: 'gal', gals: 'gal', litre: 'L', litres: 'L', liter: 'L', liters: 'L', l: 'L', ml: 'mL',
+  floz: 'fl oz', ounce: 'oz', ounces: 'oz', pound: 'lb', pounds: 'lb', lbs: 'lb', tons: 'ton', tonne: 't', tonnes: 't', gram: 'g', grams: 'g', kgs: 'kg',
+  s: 'sec', second: 'sec', seconds: 'sec', minute: 'min', minutes: 'min', mins: 'min', h: 'hr', hour: 'hr', hours: 'hr', hrs: 'hr', days: 'day',
+  dollar: '$', dollars: '$', bushel: 'bu', bushels: 'bu', bus: 'bu',
+};
+const plurals = new Map();   // the user's own units: 'bin' → 'bins'
+
+function atomId(raw) {
+  const s = raw.trim().replace(/\s+/g, ' ');
+  if (Object.hasOwn(ATOMS, s)) return s;
+  const low = s.toLowerCase();
+  if (Object.hasOwn(ALIAS, low)) return ALIAS[low];
+  if (Object.hasOwn(ATOMS, low)) return low;
+  if (low.length > 3 && low.endsWith('s') && !low.endsWith('ss')) {   // "bins" and "bin" are the same unit
+    const one = low.slice(0, -1);
+    plurals.set(one, low);
+    return one;
+  }
+  return low;
+}
+const atom = id => (Object.hasOwn(ATOMS, id) ? ATOMS[id] : [1, { ['x:' + id]: 1 }]);
+
+/** "bu/ac" → { bu: 1, ac: -1 }. Returns null when the text isn't a unit. */
+function parseUnit(text) {
+  let s = String(text || '').trim().replace(/²/g, '2').replace(/³/g, '3').replace(/\s+per\s+/gi, '/');
+  if (!s || s.length > 30) return null;
+  s = s.replace(/\bmph\b/gi, 'mi/hr').replace(/\bkph\b/gi, 'km/hr');
+  const u = {};
+  for (const [i, side] of s.split('/').entries()) {
+    if (!side.trim()) { if (i === 0) continue; return null; }   // "/ac" is fine, "bu/" isn't
+    for (const part of side.split(/[·*]/)) {
+      const m = /^\s*([^\d()+=]+?)\s*\^?([1-9])?\s*$/.exec(part);
+      if (!m) return null;
+      const id = atomId(m[1]);
+      u[id] = (u[id] || 0) + (i === 0 ? 1 : -1) * Number(m[2] || 1);
+      if (!u[id]) delete u[id];
+    }
+  }
+  return Object.keys(u).length ? u : null;
+}
+
+const POW = { 1: '', 2: '²', 3: '³' };
+function unitText(u, value = 2) {
+  const ids = Object.keys(u);
+  if (!ids.length) return '';
+  if (ids.length === 2 && u.hr === -1 && u.mi === 1) return 'mph';
+  if (ids.length === 2 && u.hr === -1 && u.km === 1) return 'km/h';
+  const one = (id, e, many) => (many && plurals.get(id) && Math.abs(value) !== 1 ? plurals.get(id) : id) + (POW[e] ?? '^' + e);
+  const top = ids.filter(id => u[id] > 0).sort((a, b) => (b === '$') - (a === '$')).map(id => one(id, u[id], true)).join('·');
+  const bottom = ids.filter(id => u[id] < 0).map(id => '/' + one(id, -u[id])).join('');
+  return (top || (bottom ? '' : '')) + bottom;
+}
+
+// ---------- quantities: { v, u } ----------
+/** Size and dimensions of a unit. `grain` lets bushels act as a weight or a volume: { M: test weight } or { L: ft³ }. */
+function measure(u, grain) {
+  let f = 1;
+  const d = {};
+  for (const [id, e] of Object.entries(u)) {
+    const [size, dims] = id === 'bu' && grain ? grain : atom(id);
+    f *= size ** e;
+    for (const [k, n] of Object.entries(dims)) { d[k] = (d[k] || 0) + n * e; if (Math.abs(d[k]) < 1e-9) delete d[k]; }
+  }
+  return { f, d };
+}
+const sameDims = (a, b) => { const k = Object.keys(a); return k.length === Object.keys(b).length && k.every(x => a[x] === b[x]); };
+
+/** Convert a quantity. Returns { v, u, via } or null. via: 'weight' (used the test weight) or 'volume'. */
+function convertQty(q, to, tw = 60) {
+  for (const [via, grain] of [[null, null], ['weight', [tw, { M: 1 }]], ['volume', [FT3_PER_BU, { L: 3 }]]]) {
+    const a = measure(q.u, grain), b = measure(to, grain);
+    if (sameDims(a.d, b.d)) return { v: q.v * a.f / b.f, u: to, via };
+  }
+  return null;
+}
+
+function mul(a, b, sign) {
+  let v = sign > 0 ? a.v * b.v : a.v / b.v;
+  const u = { ...a.u };
+  for (const [id, e0] of Object.entries(b.u)) {
+    const e = e0 * sign, [size, dims] = atom(id);
+    // ft × in: change the inches to feet so they combine or cancel
+    const twin = id in u ? id : Object.keys(u).find(k => sameDims(atom(k)[1], dims)) || id;
+    v *= (size / atom(twin)[0]) ** e;
+    u[twin] = (u[twin] || 0) + e;
+    if (!u[twin]) delete u[twin];
+  }
+  const m = measure(u);
+  if (Object.keys(u).length && !Object.keys(m.d).length) return { v: v * m.f, u: {} };   // ac ÷ ft² is a plain number
+  return { v, u };
+}
+
+const fail = msg => { const e = new Error(msg); e.pad = true; throw e; };
+
+function add(a, b, sign, st) {
+  const ua = Object.keys(a.u).length, ub = Object.keys(b.u).length;
+  if (!ua || !ub) return { v: a.v + sign * b.v, u: ua ? a.u : b.u };   // a bare number takes the other one's unit
+  const c = convertQty(b, a.u, NaN);
+  if (!c || c.via) { st.mixed = st.mixed || `${unitText(a.u)} and ${unitText(b.u)}`; return { v: a.v + sign * b.v, u: {} }; }
+  return { v: a.v + sign * c.v, u: a.u };
+}
+
+function sqrt(q) {
+  if (q.v < 0) fail('Can’t square root a negative');
+  const es = Object.entries(q.u);
+  if (es.every(([, e]) => e % 2 === 0)) return { v: Math.sqrt(q.v), u: Object.fromEntries(es.map(([id, e]) => [id, e / 2])) };
+  const c = convertQty(q, { ft: 2 }, NaN);              // √(1 ac) is a length
+  if (c && !c.via) return { v: Math.sqrt(c.v), u: { ft: 1 } };
+  fail('That unit has no square root');
+}
+
+const isDigit = c => typeof c === 'string' && /[\d.]/.test(c);
+
+/** The parts of an equation: numbers (with their unit), linked answers and symbols. */
+function parts(cells) {
+  const out = [];
+  for (let i = 0; i < cells.length;) {
+    const c = cells[i];
+    if (isDigit(c)) {
+      let j = i;
+      while (j < cells.length && isDigit(cells[j])) j++;
+      const p = { t: 'num', i, end: j, s: cells.slice(i, j).join(''), unit: null };
+      if (cells[j]?.u) { p.unit = cells[j].u; j++; }
+      out.push(p); i = j;
+    } else { out.push(c.r ? { t: 'ref', i, id: c.r } : c.u ? { t: 'stray', i } : { t: 'sym', i, s: c }); i++; }
+  }
+  return out;
+}
+
+/** Drop a dangling operator from the end and close open brackets, so a half-typed equation still works. */
+function tidy(cells) {
+  const out = cells.slice();
+  while (out.length && ['+', '-', '*', '/', '(', '√'].includes(out[out.length - 1])) out.pop();
+  let open = 0;
+  for (const c of out) { if (c === '(') open++; else if (c === ')') open--; }
+  while (open-- > 0) out.push(')');
+  return out;
+}
+
+/** Work out an equation. ref(id) gives a linked line's { v, u }, or null. */
+function evaluate(cells, ref = () => null) {
+  const toks = parts(tidy(cells)).filter(p => p.t !== 'stray');
+  if (!toks.length) return { ok: false, empty: true };
+  const st = { mixed: null };
+  let i = 0;
+  const sym = s => toks[i]?.t === 'sym' && toks[i].s === s;
+  const startsValue = () => toks[i] && (toks[i].t !== 'sym' || toks[i].s === '(' || toks[i].s === '√');
+
+  function expr() {
+    let a = term();
+    while (sym('+') || sym('-')) {
+      const sign = toks[i++].s === '+' ? 1 : -1, b = term();
+      a = b.pct ? { v: a.v * (1 + sign * b.v), u: a.u } : add(a, b, sign, st);   // 200 + 5% = 210
+    }
+    return a;
+  }
+  function term() {
+    let a = unary();
+    while (sym('*') || sym('/') || startsValue()) {
+      const div = sym('/');
+      if (div || sym('*')) i++;
+      const b = unary();
+      if (div && b.v === 0) fail('Can’t divide by 0');
+      a = mul(a, b, div ? -1 : 1);
+    }
+    return a;
+  }
+  function unary() {
+    if (sym('-')) { i++; const q = unary(); return { ...q, v: -q.v }; }
+    let q = primary();
+    while (sym('²') || sym('%')) q = toks[i++].s === '²' ? mul(q, q, 1) : { v: q.v / 100, u: q.u, pct: true };
+    return q;
+  }
+  function primary() {
+    const t = toks[i++];
+    if (t?.t === 'num') {
+      const v = parseFloat(t.s);
+      if (!Number.isFinite(v)) fail('Check the numbers');
+      return { v, u: (t.unit && parseUnit(t.unit)) || {} };
+    }
+    if (t?.t === 'ref') return ref(t.id) || fail('A linked answer is missing');
+    if (t?.s === '√') return sqrt(primary());
+    if (t?.s === '(') { const q = expr(); if (!sym(')')) fail('Check the brackets'); i++; return { v: q.v, u: q.u }; }
+    fail('Not finished');
+  }
+
+  try {
+    const q = expr();
+    if (i < toks.length) fail('Check the brackets');
+    if (!Number.isFinite(q.v)) fail('Number too big');
+    return { ok: true, v: q.v, u: st.mixed ? {} : q.u, mixed: st.mixed };
+  } catch (e) {
+    if (!e.pad) throw e;
+    return { ok: false, error: e.message };
+  }
+}
+
+/**
+ * A line's answer, in the unit picked for it. line = { id, cells, out }.
+ * twOf(line) gives the test weight for bushels ↔ weight.
+ */
+function solve(line, lines, twOf = () => 60, seen = []) {
+  if (seen.includes(line.id)) return { ok: false, error: 'These lines use each other' };
+  const r = evaluate(line.cells, id => {
+    const src = lines.find(l => l.id === id);
+    const a = src && solve(src, lines, twOf, [...seen, line.id]);
+    return a && a.ok ? { v: a.v, u: a.u } : null;
+  });
+  if (!r.ok) return r;
+  r.auto = r.u;                       // what the units work out to on their own
+  const want = line.out && parseUnit(line.out);
+  if (!want) return r;
+  if (Object.keys(r.u).length) {
+    const c = convertQty(r, want, twOf(line));
+    if (c) return { ...r, v: c.v, u: c.u, via: c.via };
+    // Can't be converted, so it's only a label. Worth a warning when every number had a unit.
+    const nums = parts(line.cells).filter(p => p.t === 'num');
+    if (nums.every(p => p.unit)) r.clash = unitText(r.u);
+  }
+  return { ...r, u: want };
+}
+
+/** Does this line use line `id`, directly or through other lines? */
+function dependsOn(line, id, lines, seen = new Set()) {
+  if (line.id === id) return true;
+  if (seen.has(line.id)) return false;
+  seen.add(line.id);
+  return line.cells.some(c => { const src = c.r && lines.find(l => l.id === c.r); return !!src && dependsOn(src, id, lines, seen); });
+}
+
+// ---------- typing ----------
+const isValueEnd = c => c !== undefined && (isDigit(c) || c === ')' || c === '²' || c === '%' || !!c.r || !!c.u);
+
+/** Press a key with the caret at `at`. Returns { cells, at }; the same cells when the key does nothing there. */
+function press(cells, at, key) {
+  const out = cells.slice();
+  const put = (...add) => { out.splice(at, 0, ...add); at += add.length; };
+  const prev = out[at - 1];
+
+  if (key === 'back') {
+    if (at > 0) { out.splice(at - 1, 1); at--; }
+    // deleting a number's last digit takes its unit along
+    if (out[at]?.u && !isDigit(out[at - 1])) out.splice(at, 1);
+  } else if (isDigit(key)) {
+    if (prev?.u) at--;                                        // keep typing the number, in front of its unit
+    let a = at, b = at;
+    while (isDigit(out[a - 1])) a--;
+    while (isDigit(out[b])) b++;
+    const num = out.slice(a, b);
+    if (num.length >= 15 || (key === '.' && num.includes('.'))) return { cells, at: settle(cells, at) };
+    if (a === b && isValueEnd(out[at - 1])) put('*');
+    if (key === '.' && at === a && a === b) put('0');
+    if (key !== '.' && num.length === 1 && num[0] === '0' && at === b) { out.splice(a, 1); at--; }   // 05 → 5
+    put(key);
+  } else if (key === '(' || key === '√') {
+    if (isValueEnd(prev)) put('*');
+    put(key);
+  } else if (key === ')') {
+    const open = out.slice(0, at).reduce((n, c) => n + (c === '(') - (c === ')'), 0);
+    if (open > 0 && isValueEnd(prev)) put(')');
+  } else if (key === '²' || key === '%') {
+    if (isValueEnd(prev)) put(key);
+  } else if (key.r) {
+    if (isValueEnd(prev)) put('*');
+    put(key);
+  } else if (isValueEnd(prev)) put(key);                      // + − × ÷
+  else if (key === '-' && prev !== '-' && prev !== '+') put('-');   // negative number
+  else if (['+', '-', '*', '/'].includes(prev)) {             // changed their mind: swap the operator
+    let a = at;
+    while (a > 0 && ['+', '-', '*', '/'].includes(out[a - 1])) a--;
+    if (a > 0) { out.splice(a, at - a, key); at = a + 1; }
+  }
+  return { cells: out, at: settle(out, at) };
+}
+
+/** The caret never sits between a number and its unit. */
+const settle = (cells, at) => (cells[at]?.u ? at + 1 : at);
+
+/** Give the number starting at `start` a unit (or none). */
+function setUnit(cells, start, text) {
+  const p = parts(cells).find(x => x.t === 'num' && x.i === start);
+  if (!p) return cells;
+  const out = cells.slice();
+  out.splice(p.end, p.unit ? 1 : 0, ...(text ? [{ u: text }] : []));
+  return out;
+}
+Object.assign(__exp, { parseUnit, unitText, convertQty, isDigit, parts, tidy, evaluate, solve, dependsOn, press, settle, setUnit });
+return __exp;
+})();
+
+// ---- js/pages/pad.js ----
+__mods['js/pages/pad.js'] = (function () {
+const __exp = {};
+// Calc Pad (#/pad): calculator keys on the bottom, a running notebook on top.
+// First version, kept separate from the calculators and the sketch notebook.
+const { h, icon, svg, toast, openSheet, promptSheet, confirmSheet } = __mods['js/ui.js'];
+const { settings, prefs, uid } = __mods['js/store.js'];
+const { CROPS } = __mods['js/crops.js'];
+const { parts, press, tidy, solve, setUnit, settle, parseUnit, unitText, convertQty, dependsOn } = __mods['js/padmath.js'];
+
+const SYM = { '+': '+', '-': '−', '*': '×', '/': '÷' };
+const KEYS = [
+  ['clear', 'C', 'fn', 'Clear line'], ['(', '(', 'fn', 'Open bracket'], [')', ')', 'fn', 'Close bracket'], ['back', '⌫', 'fn', 'Backspace'],
+  ['²', 'x²', 'fn', 'Squared'], ['√', '√', 'fn', 'Square root'], ['%', '%', 'fn', 'Percent'], ['/', '÷', 'op', 'Divide'],
+  ['7', '7'], ['8', '8'], ['9', '9'], ['*', '×', 'op', 'Multiply'],
+  ['4', '4'], ['5', '5'], ['6', '6'], ['-', '−', 'op', 'Minus'],
+  ['1', '1'], ['2', '2'], ['3', '3'], ['+', '+', 'op', 'Plus'],
+  ['0', '0', 'zero'], ['.', '.', '', 'Decimal point'], ['=', '=', 'eq', 'Equals'],
+];
+const UNIT_GROUPS = [
+  ['Common', ['ac', 'bu', 'lb', '$', 'bu/ac', 'lb/ac', '$/ac', '$/bu', 'ft', 'gal', 'L', 'hr']],
+  ['Land', ['ac', 'ha', 'ft²', 'm²', 'mi²']],
+  ['Grain', ['bu', 'bu/ac', 'lb/bu', 't/ha', 'ac/hr', 'bu/hr']],
+  ['Weight', ['lb', 'ton', 'kg', 't', 'oz', 'g']],
+  ['Length', ['ft', 'in', 'yd', 'mi', 'm', 'cm', 'mm', 'km']],
+  ['Volume', ['gal', 'L', 'mL', 'fl oz', 'qt', 'ft³', 'yd³', 'm³']],
+  ['Rates', ['lb/ac', 'kg/ha', 'gal/ac', 'L/ac', 'L/ha', 'mL/ac', 'oz/ac', 'g/ac', 'gal/min', 'L/min']],
+  ['Money', ['$', '$/ac', '$/ha', '$/bu', '$/t', '$/lb', '$/hr', '$/gal', '$/L']],
+  ['Time & speed', ['hr', 'min', 'day', 'mph', 'km/h', 'ft/min']],
+];
+const ALL_UNITS = [...new Set(UNIT_GROUPS.flatMap(g => g[1]))];
+
+const newLine = () => ({ id: uid(), cells: [], out: null, label: '' });
+const copy = x => JSON.parse(JSON.stringify(x));
+const cur = text => text.replace('$', () => settings.currency || '$');       // units are stored with "$"
+const uncur = text => (settings.currency && settings.currency !== '$' ? text.replace(settings.currency, () => '$') : text);
+const twOf = line => (CROPS[line.crop || settings.crop] || CROPS.wheat).tw;
+
+/** Answers keep more digits than the calculators show: this is where people check their math. */
+function num(v) {
+  const a = Math.abs(v);
+  if (a >= 1e15) return v.toExponential(6).replace('e+', ' × 10^');
+  const d = settings.decimals !== 'auto' ? Number(settings.decimals)
+    : a >= 100 ? 2 : a >= 1 || a === 0 ? 4 : Math.min(12, 3 - Math.floor(Math.log10(a)));
+  const s = v.toLocaleString('en-US', { maximumFractionDigits: d });
+  return (s === '-0' ? '0' : s).replace('-', '−');
+}
+/** "7,200 bu", "$1,250.00/ac" */
+function qty(v, u) {
+  const unit = unitText(u, v);
+  if (!unit.startsWith('$') || /^\$[·²³^]/.test(unit)) return num(v) + (unit ? ' ' + cur(unit) : '');
+  const money = Math.abs(v) >= 0.01 || v === 0
+    ? Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : num(Math.abs(v));
+  return (v < 0 ? '−' : '') + cur('$') + money + unit.slice(1);
+}
+
+function renderPad(view) {
+  view.classList.add('full');
+  const saved = prefs.get('pad', null);
+  let S = saved && Array.isArray(saved.lines) && saved.draft ? saved : { lines: [], draft: newLine(), at: 0, edit: null };
+  let undoStack = [], redoStack = [], closeSheet = null, dragging = false;
+
+  const active = () => (S.edit && S.lines.find(l => l.id === S.edit.id)) || S.draft;
+  const answer = line => solve(line, S.lines, twOf);
+  const save = () => prefs.set('pad', S);
+
+  /** Every change goes through here, so every change can be undone. */
+  function change(fn) {
+    const before = copy(S);
+    fn();
+    undoStack.push(before); redoStack = [];
+    if (undoStack.length > 200) undoStack.shift();
+    save(); draw();
+  }
+  function step(from, to) {
+    if (!from.length) return;
+    to.push(copy(S)); S = from.pop();
+    save(); draw();
+  }
+
+  // ---------- keys ----------
+  function key(k) {
+    const line = active();
+    if (k === '=') return enter();
+    if (k === 'clear') { if (line.cells.length) change(() => { line.cells = []; S.at = 0; if (line === S.draft) S.draft = newLine(); }); return; }
+    // starting a line with + − × ÷ carries on from the last answer, like a desk calculator
+    let cells = line.cells, at = S.at;
+    if (!cells.length && line === S.draft && ['+', '-', '*', '/', '²', '%'].includes(k) && S.lines.length) {
+      const last = S.lines[S.lines.length - 1];
+      if (answer(last).ok) { cells = [{ r: last.id }]; at = 1; }
+    }
+    const r = press(cells, at, k);
+    if (r.cells.length === line.cells.length && r.at === S.at && JSON.stringify(r.cells) === JSON.stringify(line.cells)) return;
+    change(() => { line.cells = r.cells; S.at = r.at; });
+    showActive();
+  }
+
+  function enter() {
+    const line = active(), r = answer(line);
+    if (r.empty) { toast(S.edit ? 'Type an equation, or tap Cancel' : 'Type an equation first'); return; }
+    if (!r.ok) { toast(r.error); return; }
+    change(() => {
+      line.cells = tidy(line.cells);
+      if (S.edit) S.edit = null;
+      else { S.lines.push(line); S.draft = newLine(); }
+      S.at = S.draft.cells.length;
+    });
+    if (line === S.lines[S.lines.length - 1]) showActive();
+  }
+
+  function moveCaret(d) {
+    const cells = active().cells;
+    let at = S.at + d;
+    if (cells[at]?.u) at += d;
+    S.at = Math.max(0, Math.min(cells.length, at));
+    save(); draw(); showActive();
+  }
+
+  // ---------- drawing ----------
+  const list = h('div.pad-lines');
+  const page = h('div.pad-page', list);
+  const caret = () => h('span.pad-caret', { 'aria-hidden': 'true' });
+
+  /** The written equation. opts.at: caret position; opts.tap(part): make the numbers tappable. */
+  function eqEls(line, opts = {}) {
+    const els = [];
+    for (const p of parts(line.cells)) {
+      if (opts.at === p.i) els.push(caret());
+      if (p.t === 'num') {
+        const dot = p.s.indexOf('.'), whole = dot < 0 ? p.s.length : dot;
+        const digits = [];
+        [...p.s].forEach((c, k) => {
+          if (k && opts.at === p.i + k) digits.push(caret());
+          const comma = k < whole - 1 && (whole - 1 - k) % 3 === 0;
+          digits.push(h('span', { 'data-i': String(p.i + k) }, c + (comma ? ',' : '')));
+        });
+        const money = p.unit && p.unit.startsWith('$'), unit = p.unit ? cur(money ? p.unit.slice(1) : ' ' + p.unit) : '';
+        const wrap = p.unit && line.cells[p.end + 1] === '²';   // (30 ft)², not 30 ft²
+        const el = h((opts.tap ? 'button' : 'span') + '.pad-num' + (opts.sel === p.i ? '.on' : ''),
+          opts.tap ? { type: 'button', on: { click: () => opts.tap(p) } } : { 'data-part': String(p.i) },
+          wrap ? '(' : null, money ? h('span.pad-unit', cur('$')) : null, digits, unit ? h('span.pad-unit', { 'data-i': String(p.end) }, unit) : null, wrap ? ')' : null);
+        els.push(el);
+      } else if (p.t === 'ref') {
+        const src = S.lines.find(l => l.id === p.id), a = src && answer(src);
+        els.push(h('span.pad-ref', { 'data-i': String(p.i) }, a && a.ok ? qty(a.v, a.u) : '?'));
+      } else if (p.t === 'sym') {
+        const op = SYM[p.s] && !(p.s === '-' && (p.i === 0 || ['+', '-', '*', '/', '(', '√'].includes(line.cells[p.i - 1])));
+        els.push(h(op ? 'span.pad-op' : 'span.pad-sym', { 'data-i': String(p.i) }, SYM[p.s] || p.s));
+      }
+    }
+    if (opts.at === line.cells.length) els.push(caret());
+    return els;
+  }
+
+  function notes(line, r) {
+    const out = [];
+    if (r.mixed) out.push(h('div.pad-warn', `${cur(r.mixed)} don’t add together`));
+    if (r.clash) out.push(h('div.pad-warn', `These units work out to ${cur(r.clash)}`));
+    if (r.via === 'weight') out.push(h('div.pad-note', `${CROPS[line.crop || settings.crop]?.label || 'Wheat'}, ${twOf(line)} lb/bu`));
+    return out;
+  }
+
+  function lineEl(line) {
+    const isActive = line === active(), r = answer(line);
+    const showErr = !r.ok && !r.empty && (!isActive || r.error !== 'Not finished');
+    const el = h('div.pad-line' + (isActive ? '.active' : '') + (line === S.draft ? '.draft' : ''), { 'data-id': line.id },
+      line === S.draft ? h('span.pad-grip') : gripEl(line),
+      h('div.pad-write', {
+        role: 'button', tabindex: '0', 'aria-label': 'Equation. Tap for units and options',
+        on: {
+          click: e => tapLine(line, e),
+          keydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openLine(line); } },
+        },
+      },
+      line.label ? h('div.pad-label', line.label) : null,
+      h('div.pad-row',
+        h('div.pad-eq', eqEls(line, isActive ? { at: S.at } : {})),
+        r.ok ? h('div.pad-ans' + (isActive ? '.live' : ''), h('span', '= '), h('b', { 'data-part': 'ans' }, qty(r.v, r.u))) : null),
+      showErr ? h('div.pad-warn', r.error) : null,
+      r.ok ? notes(line, r) : null));
+    return el;
+  }
+
+  function draw() {
+    if (dragging) return;
+    const lines = S.lines.map(lineEl);
+    const empty = !S.lines.length && !S.draft.cells.length;
+    list.replaceChildren(...lines, ...(S.edit && !S.draft.cells.length ? [] : [lineEl(S.draft)]),
+      ...(empty ? [h('div.pad-empty', 'Type some math below. Tap an equation to add units, like acres or bushels.')] : []));
+    drawStrip();
+  }
+
+  function showActive() {
+    list.querySelector('.pad-line.active')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  // ---------- strip above the keys ----------
+  const strip = h('div.pad-strip');
+  const stripBtn = (name, label, fn, off) => h('button', { type: 'button', 'aria-label': label, disabled: !!off, on: { click: fn } }, typeof name === 'string' ? icon(name) : name);
+  function drawStrip() {
+    const line = active();
+    strip.replaceChildren(...[
+      stripBtn('undo', 'Undo', () => step(undoStack, redoStack), !undoStack.length),
+      stripBtn('redo', 'Redo', () => step(redoStack, undoStack), !redoStack.length),
+      S.edit ? h('div.pad-editing', h('span', 'Editing'), h('button', { type: 'button', on: { click: cancelEdit } }, 'Cancel')) : h('span.pad-gap'),
+      line.cells.length ? h('button.pad-units', { type: 'button', on: { click: () => openLine(line, lastNumber(line)) } }, 'Units') : null,
+      stripBtn('back', 'Move cursor left', () => moveCaret(-1), S.at <= 0),
+      stripBtn('chevR', 'Move cursor right', () => moveCaret(1), S.at >= line.cells.length),
+    ].filter(Boolean));
+  }
+  /** The number the caret is in or just after. */
+  function lastNumber(line) {
+    const before = parts(line.cells).filter(p => p.t === 'num' && p.i < Math.max(1, S.at));
+    return before.length ? before[before.length - 1].i : 'ans';
+  }
+
+  // ---------- editing ----------
+  function startEdit(line) {
+    change(() => { S.edit = { id: line.id, was: copy(line) }; S.at = line.cells.length; });
+    showActive();
+  }
+  function cancelEdit() {
+    change(() => {
+      const i = S.lines.findIndex(l => l.id === S.edit.id);
+      if (i >= 0) S.lines[i] = S.edit.was;
+      S.edit = null; S.at = S.draft.cells.length;
+    });
+  }
+
+  function tapLine(line, e) {
+    // while editing, a tap puts the cursor there; otherwise it opens the options
+    if (S.edit && line === active()) {
+      const t = e.target.closest('[data-i]');
+      let at = line.cells.length;
+      if (t) {
+        const box = t.getBoundingClientRect();
+        at = Number(t.dataset.i) + (e.clientX > box.left + box.width / 2 ? 1 : 0);
+      }
+      S.at = settle(line.cells, at);
+      save(); draw();
+      return;
+    }
+    const part = e.target.closest('[data-part]')?.dataset.part;
+    openLine(line, part && part !== 'ans' ? Number(part) : 'ans');
+  }
+
+  // ---------- the options sheet: units for any part or the answer, plus edit / copy / delete ----------
+  function openLine(line, sel = 'ans') {
+    if (!line.cells.length) return;
+    const id = line.id;
+    const body = h('div');
+    const get = () => S.lines.find(l => l.id === id) || (S.draft.id === id ? S.draft : null);
+
+    const setPart = text => {
+      const l = get();
+      change(() => {
+        if (sel === 'ans') { l.out = text; return; }
+        const before = l.cells.length;
+        l.cells = setUnit(l.cells, sel, text);
+        if (l === active() && S.at > sel) S.at = Math.max(0, Math.min(l.cells.length, S.at + l.cells.length - before));
+        S.at = settle(active().cells, S.at);
+      });
+      drawBody();
+    };
+
+    const drawBody = () => {
+      const l = get();
+      if (!l) return;
+      const r = answer(l);
+      if (!r.ok && sel === 'ans') sel = parts(l.cells).find(p => p.t === 'num')?.i ?? 'ans';
+      const part = sel === 'ans' ? null : parts(l.cells).find(p => p.t === 'num' && p.i === sel);
+      const now = sel === 'ans' ? l.out : part?.unit;
+      const same = (a, b) => !!a && !!b && unitText(parseUnit(a) || {}) === unitText(parseUnit(b) || {});
+      const chip = (text, label, on) => h('button.chip' + (on ? '.on' : ''), { type: 'button', 'aria-pressed': String(on), on: { click: () => setPart(text) } }, label);
+      const group = (title, units) => [h('div.ts-label', title), h('div.pad-chips', units.map(u => chip(u, cur(u), same(now, u))))];
+
+      const own = h('input.text-input', { type: 'text', maxlength: 24, placeholder: 'Your own, like bins or jugs/ac', autocapitalize: 'none', autocomplete: 'off', 'aria-label': 'Your own unit' });
+      if (now && !ALL_UNITS.some(u => same(u, now))) own.value = cur(now);
+      const setOwn = () => {
+        const text = uncur(own.value.trim());
+        if (!text) return;
+        if (!parseUnit(text)) { toast('Use words only, like bins or bu/bin'); return; }
+        setPart(text);
+      };
+      own.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); setOwn(); } });
+
+      let choices;
+      if (sel === 'ans') {
+        const auto = r.ok ? unitText(r.auto || {}) : '';
+        const fits = auto ? ALL_UNITS.filter(u => convertQty({ v: 1, u: r.auto }, parseUnit(u), 1) && unitText(parseUnit(u)) !== auto) : [];
+        const allSet = parts(l.cells).every(p => p.t !== 'num' || p.unit);
+        choices = [
+          h('div.pad-chips', chip(null, auto ? `${cur(auto)} (worked out)` : 'No unit', !l.out)),
+          fits.length ? group('Convert to', fits) : null,
+          r.via === 'weight' ? [h('div.ts-label', 'Test weight'), h('div.pad-chips', Object.entries(CROPS).map(([cid, c]) => {
+            const on = (l.crop || settings.crop) === cid;
+            return h('button.chip' + (on ? '.on' : ''), { type: 'button', 'aria-pressed': String(on), on: { click: () => { change(() => { get().crop = cid; }); drawBody(); } } }, `${c.label} ${c.tw}`);
+          }))] : null,
+          auto && allSet ? null : UNIT_GROUPS.map(g => group(auto ? `Label as: ${g[0].toLowerCase()}` : g[0], g[1])),
+        ];
+      } else {
+        choices = [h('div.pad-chips', chip(null, 'No unit', !now)), UNIT_GROUPS.map(g => group(...g))];
+      }
+
+      const act = (name, label, fn, cls = '') => h('button' + cls, { type: 'button', on: { click: fn } }, icon(name), label);
+      const committed = l !== S.draft;
+      body.replaceChildren(...[
+        h('div.pad-big',
+          h('span', eqEls(l, { sel, tap: p => { sel = p.i; drawBody(); } })),
+          r.ok ? h('span.pad-bigans', ' = ', h('button.pad-num.ans' + (sel === 'ans' ? '.on' : ''), { type: 'button', on: { click: () => { sel = 'ans'; drawBody(); } } }, qty(r.v, r.u))) : null),
+        ...(r.ok ? notes(l, r) : []),
+        h('div.pad-acts',
+          committed ? act('edit', 'Edit', () => { close(); startEdit(get()); }) : null,
+          act('text', l.label ? 'Rename' : 'Name', async () => {
+            close();
+            const name = await promptSheet('Name this line', get()?.label || '', 'Save', { placeholder: 'North quarter' });
+            if (name && get()) change(() => { get().label = name; });
+          }),
+          committed && r.ok ? act('plus', 'Use answer', () => { close(); useAnswer(get()); }) : null,
+          committed ? act('dup', 'Copy', () => {
+            close();
+            change(() => { const i = S.lines.indexOf(get()); S.lines.splice(i + 1, 0, { ...copy(get()), id: uid() }); });
+          }) : null,
+          act('trash', 'Delete', () => { close(); remove(get()); }, '.danger')),
+        h('h3', sel === 'ans' ? 'Unit for the answer' : `Unit for ${part ? num(parseFloat(part.s)) : ''}`),
+        h('div.pad-own', own, h('button.btn.small', { type: 'button', on: { click: setOwn } }, 'Set')),
+        h('div.pad-choices', choices.flat(3).filter(Boolean)),
+        h('button.btn.primary.pad-done', { type: 'button', on: { click: () => close() } }, 'Done'),
+      ]);
+    };
+
+    const close = openSheet(() => [body]);
+    closeSheet = close;
+    drawBody();
+  }
+
+  function useAnswer(src) {
+    const line = active();
+    if (S.edit && dependsOn(src, line.id, S.lines)) { toast('That line already uses this one'); return; }
+    const r = press(line.cells, S.at, { r: src.id });
+    change(() => { line.cells = r.cells; S.at = r.at; });
+    showActive();
+  }
+
+  function remove(line) {
+    if (!line) return;
+    const a = answer(line);
+    change(() => {
+      if (line === S.draft) { S.draft = newLine(); if (!S.edit) S.at = 0; return; }
+      if (S.edit?.id === line.id) { S.edit = null; S.at = S.draft.cells.length; }
+      // lines that used this answer keep its value as a plain number
+      const value = a.ok ? Math.abs(a.v).toLocaleString('en-US', { useGrouping: false, maximumSignificantDigits: 12, maximumFractionDigits: 12 }) : '0';
+      const unit = a.ok ? unitText(a.u) : '';
+      const plain = [...(a.ok && a.v < 0 ? ['(', '-'] : []), ...value, ...(unit ? [{ u: unit }] : []), ...(a.ok && a.v < 0 ? [')'] : [])];
+      const act = active();
+      for (const l of [...S.lines, S.draft]) {
+        for (let i = l.cells.length - 1; i >= 0; i--) {
+          if (l.cells[i].r !== line.id) continue;
+          l.cells.splice(i, 1, ...plain);
+          if (l === act && S.at > i) S.at += plain.length - 1;
+        }
+      }
+      S.lines = S.lines.filter(l => l !== line);
+    });
+    toast('Deleted', { label: 'Undo', fn: () => step(undoStack, redoStack) });
+  }
+
+  // ---------- moving lines ----------
+  function gripEl(line) {
+    return h('button.pad-grip', {
+      type: 'button', 'aria-label': 'Drag to move. Arrow keys also move it',
+      on: {
+        pointerdown: e => startDrag(e, line),
+        keydown: e => {
+          const d = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0, i = S.lines.indexOf(line);
+          if (!d) return;
+          e.preventDefault(); e.stopPropagation();
+          if (i + d < 0 || i + d >= S.lines.length) return;
+          change(() => { S.lines.splice(i, 1); S.lines.splice(i + d, 0, line); });
+          list.querySelector(`[data-id="${line.id}"] .pad-grip`)?.focus();
+        },
+      },
+    }, svg('<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/>'));
+  }
+
+  function startDrag(e, line) {
+    if (dragging || (e.button && e.button !== 0)) return;
+    e.preventDefault();
+    const el = list.querySelector(`[data-id="${line.id}"]`);
+    const pid = e.pointerId;
+    let y = e.clientY, raf = 0;
+    const grab = e.clientY - el.getBoundingClientRect().top;
+    dragging = true;
+    el.classList.add('dragging');
+
+    const place = () => {
+      el.style.transform = '';
+      const want = y - grab;
+      // step past neighbours whose middle the dragged line has crossed (they move, so the finger keeps hold of this one)
+      for (;;) {
+        const prev = el.previousElementSibling, next = el.nextElementSibling;
+        if (prev && want < prev.getBoundingClientRect().top + prev.offsetHeight / 2) { el.after(prev); continue; }
+        if (next?.dataset.id && !next.classList.contains('draft')
+          && want + el.offsetHeight > next.getBoundingClientRect().top + next.offsetHeight / 2) { el.before(next); continue; }
+        break;
+      }
+      el.style.transform = `translateY(${want - el.getBoundingClientRect().top}px)`;
+    };
+    const tick = () => {                                      // scroll when held near the top or bottom
+      const box = page.getBoundingClientRect();
+      const d = y < box.top + 36 ? -7 : y > box.bottom - 36 ? 7 : 0;
+      if (d) { page.scrollTop += d; place(); }
+      raf = requestAnimationFrame(tick);
+    };
+    const move = ev => { if (ev.pointerId === pid) { y = ev.clientY; place(); } };
+    const end = ev => {
+      if (ev.pointerId !== pid) return;
+      cancelAnimationFrame(raf);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      dragging = false;
+      const order = [...list.querySelectorAll('.pad-line:not(.draft)')].map(x => x.dataset.id);
+      if (ev.type === 'pointerup' && order.some((id, i) => S.lines[i].id !== id)) {
+        change(() => { S.lines = order.map(id => S.lines.find(l => l.id === id)); });
+      } else draw();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    raf = requestAnimationFrame(tick);
+  }
+
+  // ---------- a real keyboard, on a PC ----------
+  function onKey(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey || document.getElementById('sheet-root').classList.contains('sheet-open')) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.target.closest('input, textarea')) { e.preventDefault(); e.shiftKey ? step(redoStack, undoStack) : step(undoStack, redoStack); }
+      return;
+    }
+    const k = { Enter: '=', '=': '=', Backspace: 'back', Delete: 'clear', x: '*', X: '*', '^': '²', ',': null }[e.key] ?? e.key;
+    if (e.key === 'Enter' && e.target.closest('button, a')) return;
+    if (k === 'ArrowLeft' || k === 'ArrowRight') { e.preventDefault(); moveCaret(k === 'ArrowLeft' ? -1 : 1); return; }
+    if (KEYS.some(x => x[0] === k)) { e.preventDefault(); key(k); }
+  }
+  window.addEventListener('keydown', onKey);
+
+  const clearPage = async () => {
+    if (!S.lines.length && !S.draft.cells.length) { toast('The page is already empty'); return; }
+    if (await confirmSheet('Clear the page?', 'This removes every line on the Calc Pad. Your Notebook tab isn’t touched.', 'Clear')) {
+      change(() => { S = { lines: [], draft: newLine(), at: 0, edit: null }; });
+      toast('Page cleared', { label: 'Undo', fn: () => step(undoStack, redoStack) });
+    }
+  };
+
+  view.append(h('div.pad',
+    h('div.pad-top',
+      h('header.pad-head', h('h1', 'Calc Pad'), h('button.icon-btn.plain', { type: 'button', 'aria-label': 'Clear page', on: { click: clearPage } }, icon('trash'))),
+      page),
+    h('div.pad-bottom', strip,
+      h('div.pad-keys', KEYS.map(([k, label, cls, name]) => h('button.pad-key' + (cls ? '.' + cls : ''), {
+        type: 'button', 'aria-label': name || label,
+        on: { pointerdown: e => { if (e.pointerType === 'mouse') e.preventDefault(); }, click: () => key(k) },
+      }, label))))));
+  draw();
+  page.scrollTop = page.scrollHeight;
+  if (S.edit) showActive();
+
+  return () => { window.removeEventListener('keydown', onKey); if (closeSheet) closeSheet(); save(); };
+}
+Object.assign(__exp, { renderPad });
+return __exp;
+})();
+
 // ---- js/pages/settings.js ----
 __mods['js/pages/settings.js'] = (function () {
 const __exp = {};
@@ -4551,10 +5347,11 @@ return __exp;
 // ---- js/app.js ----
 __mods['js/app.js'] = (function () {
 const __exp = {};
-// Hash router: #/ · #/calc/:id?p=… · #/notebook?page=…&card=… · #/settings
+// Hash router: #/ · #/calc/:id?p=… · #/notebook?page=…&card=… · #/pad · #/settings
 const { renderHome } = __mods['js/pages/home.js'];
 const { renderCalc } = __mods['js/pages/calc.js'];
 const { renderNotebook } = __mods['js/pages/notebook.js'];
+const { renderPad } = __mods['js/pages/pad.js'];
 const { renderSettings } = __mods['js/pages/settings.js'];
 const { saveNotebook } = __mods['js/store.js'];
 const { applyTheme } = __mods['js/theme.js'];
@@ -4584,6 +5381,7 @@ async function route() {
 
   if (section === 'calc') leaveNotebook = renderCalc(view, parts[1], query) || null;   // (also stops the GPS speedometer)
   else if (section === 'notebook') leaveNotebook = await renderNotebook(view, query);
+  else if (section === 'pad') leaveNotebook = renderPad(view);
   else if (section === 'settings') renderSettings(view);
   else renderHome(view);
 
