@@ -842,7 +842,10 @@ button.gps-unit { border-bottom: 1px dashed var(--accent); }
 .gps-card .actions { margin: 8px 0 2px; }
 
 /* ============ Calc Pad: notebook on top, keys on the bottom ============ */
-.pad { height: 100%; display: flex; flex-direction: column; padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom)); }
+/* Pinned to the screen like the tab bar, so it always ends right where the tabs begin. (100vh is taller
+   than what's visible while a phone browser shows its address bar, which hid the bottom keys.) */
+.pad { position: fixed; top: 0; left: 0; right: 0; bottom: calc(var(--tabbar-h) + var(--safe-bottom)); display: flex; flex-direction: column; }
+.view.full:has(.pad) { min-height: 0; }
 .pad-top { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .pad-head { display: flex; align-items: center; justify-content: space-between; padding: calc(var(--safe-top) + 4px) 8px 4px 16px; }
 .pad-head h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
@@ -890,7 +893,7 @@ button.gps-unit { border-bottom: 1px dashed var(--accent); }
 .pad-strip .pad-units { padding: 0 12px; color: var(--accent-2); font-weight: 700; font-size: 15px; }
 .pad-keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; max-width: 560px; margin: 0 auto; }
 .pad-key {
-  height: clamp(38px, 6.1vh, 56px); padding: 0; border: 1px solid var(--line); border-radius: 12px;
+  height: clamp(38px, 6.1vh, 56px); height: clamp(38px, 6.1dvh, 56px); padding: 0; border: 1px solid var(--line); border-radius: 12px;
   background: var(--surface-2); color: var(--text); font-size: 23px; font-weight: 600; touch-action: manipulation;
   user-select: none; -webkit-user-select: none;
 }
@@ -920,7 +923,7 @@ button.gps-unit { border-bottom: 1px dashed var(--accent); }
 body:has(.pad) .toast { top: calc(var(--safe-top) + 8px); bottom: auto; }
 
 @media (orientation: landscape) and (max-height: 560px) {
-  .pad { flex-direction: row; padding-bottom: var(--safe-bottom); }
+  .pad { flex-direction: row; left: calc(var(--rail-w) + env(safe-area-inset-left, 0px)); bottom: var(--safe-bottom); }
   .pad-bottom { width: 46%; max-width: 400px; border-top: 0; border-left: 1px solid var(--line-2); padding: 0 calc(8px + env(safe-area-inset-right, 0px)) 6px 8px; display: flex; flex-direction: column; }
   .pad-keys { flex: 1; width: 100%; min-height: 0; grid-auto-rows: 1fr; gap: 5px; }
   .pad-key { height: auto; min-height: 0; }
