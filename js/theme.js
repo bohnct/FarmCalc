@@ -16,7 +16,8 @@ export function applyTheme() {
   if (t === 'day') root.dataset.theme = 'day'; else delete root.dataset.theme;
   // phone status bar / browser chrome color
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', t === 'day' ? '#f4f2ee' : '#000000');
+  if (meta) meta.setAttribute('content', document.body.classList.contains('on-pad')
+    ? (t === 'day' ? '#fffdf8' : '#0b0b0b') : (t === 'day' ? '#f4f2ee' : '#000000'));
   window.dispatchEvent(new CustomEvent('themechange', { detail: t }));
 }
 

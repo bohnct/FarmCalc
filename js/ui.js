@@ -48,6 +48,8 @@ export const ICONS = {
   chevR: '<path d="M9 6l6 6-6 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M5 12h14"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  settings: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
   book: '<path d="M6 3h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6z"/><path d="M6 3v18M10 8h5M10 12h5"/>',
   bookAdd: '<path d="M5 4h10a2 2 0 0 1 2 2v5"/><path d="M5 4v16h8"/><path d="M8 9h5M8 13h3"/><path d="M18 14v6M15 17h6"/>',
   reset: '<path d="M4 12a8 8 0 1 0 2.3-5.6"/><path d="M4 4v4h4"/>',
@@ -159,7 +161,7 @@ export function promptSheet(title, value = '', okLabel = 'Save', opts = {}) {
       if (opts.multiline) input.value = value;
       const read = () => (opts.multiline ? input.value.replace(/\s+$/, '') : input.value.trim() || null);
       const finish = v => { if (done) return; done = true; c(); resolve(v); };
-      setTimeout(() => input.focus(), 250);
+      setTimeout(() => { input.focus(); if (opts.select) input.select(); }, 250);
       if (!opts.multiline) input.addEventListener('keydown', e => { if (e.key === 'Enter') finish(read()); });
       return [
         h('h3', title), input,

@@ -6,7 +6,7 @@ import { initState, run, snapshot, unitChoices, applyCropDefaults, formatResult 
 import { fromBase, convert, findUnitByLabel, needsTestWeight } from './units.js';
 import { words } from './steps.js';
 import { parseNum, parseQty } from './format.js';
-import { press, solve, parseUnit, unitText, setUnit, parts, tidy, dependsOn } from './padmath.js';
+import { press, solve, parseUnit, unitText, setUnit, parts, tidy, dependsOn, openBook } from './padmath.js';
 
 const out = document.getElementById('out');
 let pass = 0, failCount = 0;
@@ -508,6 +508,17 @@ test('calc pad units', () => {
   log(solve(padLine(['5', 'u:ac'], 'gal'), []).clash === 'ac', 'answer unit that can’t be right is flagged');
   log(['5', 'bu/', '', '3 ac', '('].every(t => parseUnit(t) === null), 'bad unit text is refused');
   eq('unit spelling', unitText(parseUnit('Bushels per Acre')), 'bu/ac');
+});
+test('calc pad pages', () => {
+  let n = 0;
+  const make = name => ({ id: 'p' + ++n, name, lines: [], draft: { id: 'd', cells: [] }, at: 0, edit: null });
+  const fresh = openBook(null, make);
+  eq('starts with one page', `${fresh.pages.length} ${fresh.pages[0].name}`, '1 Page 1');
+  const old = openBook({ lines: [{ id: 'a', cells: ['5'] }], draft: { id: 'b', cells: ['7'] }, at: 1, edit: null }, make);
+  eq('first version’s page is kept', `${old.pages.length} ${old.pages[0].name} ${old.pages[0].lines[0].cells} ${old.pages[0].draft.cells} ${old.pages[0].at}`, '1 Page 1 5 7 1');
+  const again = openBook({ pages: [old.pages[0], make('Home quarter')], current: 'p' + (n) }, make);
+  eq('opens on the last page used', again.pages.find(p => p.id === again.current).name, 'Home quarter');
+  eq('missing current page', openBook({ pages: again.pages, current: 'gone' }, make).current, again.pages[0].id);
 });
 test('calc pad linked lines', () => {
   const a = padLine(['160', 'u:ac', '*45', 'u:bu/ac'], null, 'a');

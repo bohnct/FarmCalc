@@ -237,7 +237,7 @@ export function importBackup(text) {
   notebook.pages = data.notebook.pages;
   notebook.history = data.notebook.history || [];
   notebook.lastPageId = data.notebook.lastPageId || notebook.pages[0]?.id;
-  if (data.pad && Array.isArray(data.pad.lines)) prefs.set('pad', data.pad);
+  if (data.pad && (Array.isArray(data.pad.pages) || Array.isArray(data.pad.lines))) prefs.set('pad', data.pad);
   if (data.settings) saveSettings(data.settings);
   saveNotebook(true);
 }

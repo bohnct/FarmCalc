@@ -56,6 +56,8 @@ const ICONS = {
   chevR: '<path d="M9 6l6 6-6 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M5 12h14"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  settings: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
   book: '<path d="M6 3h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6z"/><path d="M6 3v18M10 8h5M10 12h5"/>',
   bookAdd: '<path d="M5 4h10a2 2 0 0 1 2 2v5"/><path d="M5 4v16h8"/><path d="M8 9h5M8 13h3"/><path d="M18 14v6M15 17h6"/>',
   reset: '<path d="M4 12a8 8 0 1 0 2.3-5.6"/><path d="M4 4v4h4"/>',
@@ -167,7 +169,7 @@ function promptSheet(title, value = '', okLabel = 'Save', opts = {}) {
       if (opts.multiline) input.value = value;
       const read = () => (opts.multiline ? input.value.replace(/\s+$/, '') : input.value.trim() || null);
       const finish = v => { if (done) return; done = true; c(); resolve(v); };
-      setTimeout(() => input.focus(), 250);
+      setTimeout(() => { input.focus(); if (opts.select) input.select(); }, 250);
       if (!opts.multiline) input.addEventListener('keydown', e => { if (e.key === 'Enter') finish(read()); });
       return [
         h('h3', title), input,
@@ -1835,7 +1837,7 @@ function importBackup(text) {
   notebook.pages = data.notebook.pages;
   notebook.history = data.notebook.history || [];
   notebook.lastPageId = data.notebook.lastPageId || notebook.pages[0]?.id;
-  if (data.pad && Array.isArray(data.pad.lines)) prefs.set('pad', data.pad);
+  if (data.pad && (Array.isArray(data.pad.pages) || Array.isArray(data.pad.lines))) prefs.set('pad', data.pad);
   if (data.settings) saveSettings(data.settings);
   saveNotebook(true);
 }
@@ -2772,7 +2774,8 @@ function applyTheme() {
   if (t === 'day') root.dataset.theme = 'day'; else delete root.dataset.theme;
   // phone status bar / browser chrome color
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', t === 'day' ? '#f4f2ee' : '#000000');
+  if (meta) meta.setAttribute('content', document.body.classList.contains('on-pad')
+    ? (t === 'day' ? '#fffdf8' : '#0b0b0b') : (t === 'day' ? '#f4f2ee' : '#000000'));
   window.dispatchEvent(new CustomEvent('themechange', { detail: t }));
 }
 
@@ -4675,6 +4678,18 @@ function dependsOn(line, id, lines, seen = new Set()) {
   return line.cells.some(c => { const src = c.r && lines.find(l => l.id === c.r); return !!src && dependsOn(src, id, lines, seen); });
 }
 
+/**
+ * Saved Calc Pad data → { pages: [{ id, name, lines, draft, at, edit }], current }. Takes the first
+ * version's single unnamed page too, and always gives at least one page.
+ */
+function openBook(saved, makePage) {
+  const old = saved && Array.isArray(saved.lines) ? { pages: [saved] } : saved;
+  const pages = (Array.isArray(old?.pages) ? old.pages : []).filter(p => p && Array.isArray(p.lines) && p.draft)
+    .map((p, i) => ({ ...makePage(p.name || `Page ${i + 1}`), ...p }));
+  if (!pages.length) pages.push(makePage('Page 1'));
+  return { pages, current: pages.some(p => p.id === old?.current) ? old.current : pages[0].id };
+}
+
 // ---------- typing ----------
 const isValueEnd = c => c !== undefined && (isDigit(c) || c === ')' || c === '²' || c === '%' || !!c.r || !!c.u);
 
@@ -4731,7 +4746,7 @@ function setUnit(cells, start, text) {
   out.splice(p.end, p.unit ? 1 : 0, ...(text ? [{ u: text }] : []));
   return out;
 }
-Object.assign(__exp, { parseUnit, unitText, convertQty, isDigit, parts, tidy, evaluate, solve, dependsOn, press, settle, setUnit });
+Object.assign(__exp, { parseUnit, unitText, convertQty, isDigit, parts, tidy, evaluate, solve, dependsOn, openBook, press, settle, setUnit });
 return __exp;
 })();
 
@@ -4743,7 +4758,7 @@ const __exp = {};
 const { h, icon, svg, toast, openSheet, promptSheet, confirmSheet } = __mods['js/ui.js'];
 const { settings, prefs, uid } = __mods['js/store.js'];
 const { CROPS } = __mods['js/crops.js'];
-const { parts, press, tidy, solve, setUnit, settle, parseUnit, unitText, convertQty, dependsOn } = __mods['js/padmath.js'];
+const { parts, press, tidy, solve, setUnit, settle, parseUnit, unitText, convertQty, dependsOn, openBook } = __mods['js/padmath.js'];
 
 const SYM = { '+': '+', '-': '−', '*': '×', '/': '÷' };
 const KEYS = [
@@ -4768,6 +4783,7 @@ const UNIT_GROUPS = [
 const ALL_UNITS = [...new Set(UNIT_GROUPS.flatMap(g => g[1]))];
 
 const newLine = () => ({ id: uid(), cells: [], out: null, label: '' });
+const newPage = name => ({ id: uid(), name, lines: [], draft: newLine(), at: 0, edit: null });
 const copy = x => JSON.parse(JSON.stringify(x));
 const cur = text => text.replace('$', () => settings.currency || '$');       // units are stored with "$"
 const uncur = text => (settings.currency && settings.currency !== '$' ? text.replace(settings.currency, () => '$') : text);
@@ -4793,13 +4809,13 @@ function qty(v, u) {
 
 function renderPad(view) {
   view.classList.add('full');
-  const saved = prefs.get('pad', null);
-  let S = saved && Array.isArray(saved.lines) && saved.draft ? saved : { lines: [], draft: newLine(), at: 0, edit: null };
-  let undoStack = [], redoStack = [], closeSheet = null, dragging = false;
+  const book = openBook(prefs.get('pad', null), newPage);
+  let S = book.pages.find(p => p.id === book.current);      // the page on screen
+  let undoStack = [], redoStack = [], closeSheet = null, dragging = false, gone = false;
 
   const active = () => (S.edit && S.lines.find(l => l.id === S.edit.id)) || S.draft;
   const answer = line => solve(line, S.lines, twOf);
-  const save = () => prefs.set('pad', S);
+  const save = () => { if (!gone) prefs.set('pad', book); };
 
   /** Every change goes through here, so every change can be undone. */
   function change(fn) {
@@ -4810,8 +4826,10 @@ function renderPad(view) {
     save(); draw();
   }
   function step(from, to) {
-    if (!from.length) return;
-    to.push(copy(S)); S = from.pop();
+    if (gone || !from.length) return;
+    to.push(copy(S));
+    const name = S.name;                                    // renaming isn't part of undo
+    Object.assign(S, from.pop(), { name });
     save(); draw();
   }
 
@@ -5181,28 +5199,115 @@ function renderPad(view) {
   }
   window.addEventListener('keydown', onKey);
 
+  // ---------- pages ----------
+  const isEmpty = p => !p.lines.length && !p.draft.cells.length;
+  function showPage(p) {
+    S = p; book.current = p.id;
+    undoStack = []; redoStack = [];
+    save(); draw(); drawTitle();
+    page.scrollTop = page.scrollHeight;
+    if (S.edit) showActive();
+  }
+  async function addPage() {
+    let n = book.pages.length + 1;
+    while (book.pages.some(p => p.name === `Page ${n}`)) n++;
+    const name = await promptSheet('Name the new page', `Page ${n}`, 'Add page', { select: true });
+    if (!name || gone) return;
+    const p = newPage(name);
+    book.pages.push(p);
+    showPage(p);
+  }
+  async function renamePage(p) {
+    const name = await promptSheet('Rename page', p.name, 'Save', { select: true });
+    if (!name || gone) return;
+    p.name = name;
+    save(); drawTitle();
+  }
+  function copyPage(p) {
+    const q = { ...copy(p), id: uid(), name: `${p.name} copy` };
+    book.pages.splice(book.pages.indexOf(p) + 1, 0, q);
+    showPage(q);
+    toast(`Now on ${q.name}`);
+  }
+  async function deletePage(p) {
+    if (!isEmpty(p) && !await confirmSheet(`Delete ${p.name}?`, 'This deletes the page and everything on it.')) return;
+    if (gone) return;
+    const i = book.pages.indexOf(p);
+    book.pages.splice(i, 1);
+    const spare = book.pages.length ? null : newPage('Page 1');
+    if (spare) book.pages.push(spare);
+    if (p === S) showPage(book.pages[Math.min(i, book.pages.length - 1)]); else save();
+    toast('Page deleted', {
+      label: 'Undo', fn: () => {
+        if (gone) return;
+        if (spare && isEmpty(spare)) book.pages.splice(book.pages.indexOf(spare), 1);
+        book.pages.splice(i, 0, p);
+        showPage(p);
+      },
+    });
+  }
+
+  function pagesSheet() {
+    closeSheet = openSheet(close => [
+      h('h3', 'Pages'),
+      ...book.pages.map(p => {
+        const last = p.lines[p.lines.length - 1], a = last && solve(last, p.lines, twOf);
+        const sub = !last ? 'Empty' : `${p.lines.length} ${p.lines.length === 1 ? 'line' : 'lines'}${a.ok ? `, last answer ${qty(a.v, a.u)}` : ''}`;
+        return h('div.pad-pagerow',
+          h('button.list-item' + (p === S ? '.on' : ''), { type: 'button', 'aria-current': p === S ? 'page' : null, on: { click: () => { close(); if (p !== S) showPage(p); } } },
+            h('div.li-main', h('div.li-title', p.name), h('div.li-sub', sub)), p === S ? icon('check') : null),
+          h('button.icon-btn', { type: 'button', 'aria-label': `Options for ${p.name}`, on: { click: () => { close(); pageMenu(p); } } }, icon('more')));
+      }),
+      h('button.btn.primary.pad-done', { type: 'button', on: { click: () => { close(); addPage(); } } }, icon('plus'), 'New page'),
+    ]);
+  }
+  function pageMenu(p) {
+    closeSheet = openSheet(close => {
+      const item = (name, label, fn) => h('button.list-item', { type: 'button', on: { click: () => { close(); fn(); } } }, icon(name), h('div.li-main', h('div.li-title', label)));
+      return [
+        h('h3', p.name),
+        item('edit', 'Rename', () => renamePage(p)),
+        item('dup', 'Make a copy', () => copyPage(p)),
+        p === S && !isEmpty(p) ? item('eraser', 'Clear all lines', clearPage) : null,
+        item('trash', 'Delete page', () => deletePage(p)),
+      ];
+    });
+  }
+  /** The tab bar is hidden here, so this is the way to the rest of the app. */
+  function appMenu() {
+    closeSheet = openSheet(close => [
+      h('h3', 'Go to'),
+      ...[['calc', 'Calculators', '#/'], ['book', 'Notebook', '#/notebook'], ['settings', 'Settings', '#/settings']].map(([ic, label, href]) =>
+        h('a.list-item', { href, on: { click: close } }, icon(ic), h('div.li-main', h('div.li-title', label)), icon('chevR'))),
+    ]);
+  }
+  const title = h('button.pad-title', { type: 'button', on: { click: pagesSheet } });
+  const drawTitle = () => {
+    title.replaceChildren(h('span', S.name), icon('chev'));
+    title.setAttribute('aria-label', `${S.name}. Show pages`);
+  };
+
   const clearPage = async () => {
-    if (!S.lines.length && !S.draft.cells.length) { toast('The page is already empty'); return; }
-    if (await confirmSheet('Clear the page?', 'This removes every line on the Calc Pad. Your Notebook tab isn’t touched.', 'Clear')) {
-      change(() => { S = { lines: [], draft: newLine(), at: 0, edit: null }; });
+    if (await confirmSheet(`Clear ${S.name}?`, 'This removes every line on this page.', 'Clear')) {
+      change(() => { Object.assign(S, { lines: [], draft: newLine(), at: 0, edit: null }); });
       toast('Page cleared', { label: 'Undo', fn: () => step(undoStack, redoStack) });
     }
   };
 
   view.append(h('div.pad',
     h('div.pad-top',
-      h('header.pad-head', h('h1', 'Calc Pad'), h('button.icon-btn.plain', { type: 'button', 'aria-label': 'Clear page', on: { click: clearPage } }, icon('trash'))),
+      h('header.pad-head', h('button.pad-menu', { type: 'button', 'aria-label': 'Menu', on: { click: appMenu } }, icon('menu')), title),
       page),
     h('div.pad-bottom', strip,
       h('div.pad-keys', KEYS.map(([k, label, cls, name]) => h('button.pad-key' + (cls ? '.' + cls : ''), {
         type: 'button', 'aria-label': name || label,
         on: { pointerdown: e => { if (e.pointerType === 'mouse') e.preventDefault(); }, click: () => key(k) },
       }, label))))));
-  draw();
+  draw(); drawTitle();
   page.scrollTop = page.scrollHeight;
   if (S.edit) showActive();
 
-  return () => { window.removeEventListener('keydown', onKey); if (closeSheet) closeSheet(); save(); };
+  return () => { window.removeEventListener('keydown', onKey); if (closeSheet) closeSheet(); save(); gone = true; };
 }
 Object.assign(__exp, { renderPad });
 return __exp;
@@ -5377,6 +5482,10 @@ async function route() {
   view.replaceChildren();
   view.className = 'view';
   const section = parts[0] || 'home';
+  if (document.body.classList.contains('on-pad') !== (section === 'pad')) {   // Calc Pad: no tab bar, paper to the top edge
+    document.body.classList.toggle('on-pad', section === 'pad');
+    applyTheme();
+  }
   tabs.forEach(t => t.classList.toggle('active', t.dataset.tab === (section === 'calc' ? 'home' : section)));
 
   if (section === 'calc') leaveNotebook = renderCalc(view, parts[1], query) || null;   // (also stops the GPS speedometer)

@@ -28,6 +28,10 @@ async function route() {
   view.replaceChildren();
   view.className = 'view';
   const section = parts[0] || 'home';
+  if (document.body.classList.contains('on-pad') !== (section === 'pad')) {   // Calc Pad: no tab bar, paper to the top edge
+    document.body.classList.toggle('on-pad', section === 'pad');
+    applyTheme();
+  }
   tabs.forEach(t => t.classList.toggle('active', t.dataset.tab === (section === 'calc' ? 'home' : section)));
 
   if (section === 'calc') leaveNotebook = renderCalc(view, parts[1], query) || null;   // (also stops the GPS speedometer)

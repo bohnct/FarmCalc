@@ -257,6 +257,18 @@ export function dependsOn(line, id, lines, seen = new Set()) {
   return line.cells.some(c => { const src = c.r && lines.find(l => l.id === c.r); return !!src && dependsOn(src, id, lines, seen); });
 }
 
+/**
+ * Saved Calc Pad data → { pages: [{ id, name, lines, draft, at, edit }], current }. Takes the first
+ * version's single unnamed page too, and always gives at least one page.
+ */
+export function openBook(saved, makePage) {
+  const old = saved && Array.isArray(saved.lines) ? { pages: [saved] } : saved;
+  const pages = (Array.isArray(old?.pages) ? old.pages : []).filter(p => p && Array.isArray(p.lines) && p.draft)
+    .map((p, i) => ({ ...makePage(p.name || `Page ${i + 1}`), ...p }));
+  if (!pages.length) pages.push(makePage('Page 1'));
+  return { pages, current: pages.some(p => p.id === old?.current) ? old.current : pages[0].id };
+}
+
 // ---------- typing ----------
 const isValueEnd = c => c !== undefined && (isDigit(c) || c === ')' || c === '²' || c === '%' || !!c.r || !!c.u);
 

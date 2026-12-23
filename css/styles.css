@@ -842,19 +842,28 @@ button.gps-unit { border-bottom: 1px dashed var(--accent); }
 .gps-card .actions { margin: 8px 0 2px; }
 
 /* ============ Calc Pad: notebook on top, keys on the bottom ============ */
-/* Pinned to the screen like the tab bar, so it always ends right where the tabs begin. (100vh is taller
-   than what's visible while a phone browser shows its address bar, which hid the bottom keys.) */
-.pad { position: fixed; top: 0; left: 0; right: 0; bottom: calc(var(--tabbar-h) + var(--safe-bottom)); display: flex; flex-direction: column; }
-.view.full:has(.pad) { min-height: 0; }
-.pad-top { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.pad-head { display: flex; align-items: center; justify-content: space-between; padding: calc(var(--safe-top) + 4px) 8px 4px 16px; }
-.pad-head h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
-.pad-head .icon-btn { color: var(--muted); }
-.pad-page {
-  position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+/* Pinned to the screen: 100vh is taller than what's visible while a phone browser shows its address bar,
+   which hid the bottom keys. The tab bar is hidden here (js/app.js sets .on-pad); the menu button replaces it. */
+.on-pad .tabbar { display: none; }
+.pad { position: fixed; inset: 0; display: flex; flex-direction: column; }
+.on-pad .view.full { min-height: 0; }
+/* the title sits on the same sheet of paper as the lines */
+.pad-top {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
   background: linear-gradient(var(--margin-line), var(--margin-line)) 43px 0 / 1px 100% no-repeat, var(--paper);
-  border-top: 1px solid var(--paper-edge);
 }
+.pad-head { flex: none; display: flex; align-items: stretch; min-height: 48px; padding-top: var(--safe-top); box-sizing: content-box; border-bottom: 1px solid var(--head-rule); }
+.pad-menu { flex: none; width: 43px; padding: 0; border: 0; background: none; color: var(--ink-soft); display: grid; place-items: center; }
+.pad-title { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 2px; padding: 0 14px 0 12px; border: 0; background: none; color: var(--ink-strong); font-family: var(--hand); font-size: 31px; font-weight: 700; line-height: 1.2; text-align: left; }
+.pad-title span { min-width: 0; padding-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pad-head svg { flex: none; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.pad-title svg { width: 19px; height: 19px; color: var(--accent-2); }
+.pad-menu:active, .pad-title:active { background: var(--accent-dim); }
+.pad-page { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.pad-pagerow { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.pad-pagerow .list-item { flex: 1; min-width: 0; margin: 0; }
+.pad-pagerow .icon-btn { height: 52px; }
+.pad-pagerow .list-item.on svg { stroke: var(--accent); }
 .pad-lines { max-width: 900px; padding-bottom: 12px; font-family: var(--hand); color: var(--ink); }
 .pad-line { display: flex; align-items: stretch; border-bottom: 1px solid var(--rule); min-height: 48px; }
 .pad-line.active { background: var(--accent-dim); }
@@ -882,7 +891,7 @@ button.gps-unit { border-bottom: 1px dashed var(--accent); }
 .pad-line .pad-note, .pad-line .pad-warn { text-align: right; }
 .pad-empty { padding: 14px 20px 0 56px; font-family: var(--font); font-size: 14px; color: var(--muted); }
 
-.pad-bottom { flex: none; background: var(--bg); border-top: 1px solid var(--line-2); padding: 0 8px 8px; }
+.pad-bottom { flex: none; background: var(--bg); border-top: 1px solid var(--line-2); padding: 0 8px calc(8px + var(--safe-bottom)); }
 .pad-strip { display: flex; align-items: center; height: 44px; gap: 2px; }
 .pad-strip button { flex: none; height: 44px; min-width: 44px; padding: 0; border: 0; background: none; color: var(--text); display: grid; place-items: center; }
 .pad-strip button:disabled { opacity: .28; }
@@ -920,11 +929,13 @@ button.gps-unit { border-bottom: 1px dashed var(--accent); }
 .pad-chips .chip { height: 40px; min-width: 48px; justify-content: center; font-size: 14.5px; }
 .pad-done { position: sticky; bottom: 0; width: 100%; margin-top: 16px; box-shadow: 0 14px 0 14px var(--surface); }
 /* messages go to the top here, so they never cover the keys */
-body:has(.pad) .toast { top: calc(var(--safe-top) + 8px); bottom: auto; }
+body.on-pad .toast { top: calc(var(--safe-top) + 8px); bottom: auto; }
 
 @media (orientation: landscape) and (max-height: 560px) {
-  .pad { flex-direction: row; left: calc(var(--rail-w) + env(safe-area-inset-left, 0px)); bottom: var(--safe-bottom); }
-  .pad-bottom { width: 46%; max-width: 400px; border-top: 0; border-left: 1px solid var(--line-2); padding: 0 calc(8px + env(safe-area-inset-right, 0px)) 6px 8px; display: flex; flex-direction: column; }
+  .pad { flex-direction: row; left: env(safe-area-inset-left, 0px); }
+  .on-pad .sheet { left: 0; }
+  .on-pad .toast { left: 50%; }
+  .pad-bottom { width: 46%; max-width: 400px; border-top: 0; border-left: 1px solid var(--line-2); padding: 0 calc(8px + env(safe-area-inset-right, 0px)) calc(6px + var(--safe-bottom)) 8px; display: flex; flex-direction: column; }
   .pad-keys { flex: 1; width: 100%; min-height: 0; grid-auto-rows: 1fr; gap: 5px; }
   .pad-key { height: auto; min-height: 0; }
 }
